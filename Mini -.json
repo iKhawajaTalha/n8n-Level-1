@@ -1,0 +1,59 @@
+{
+  "name": "Mini -",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "b3d83adf-3de9-4e4e-972c-74941200a88d",
+      "name": "When clicking ‘Execute workflow’"
+    },
+    {
+      "parameters": {
+        "resource": "all",
+        "limit": 10,
+        "additionalFields": {
+          "keyword": "automation"
+        }
+      },
+      "type": "n8n-nodes-base.hackerNews",
+      "typeVersion": 1,
+      "position": [
+        208,
+        0
+      ],
+      "id": "942059f4-033a-4a70-ae42-072ab1458e1e",
+      "name": "Hacker News",
+      "notesInFlow": true
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When clicking ‘Execute workflow’": {
+      "main": [
+        [
+          {
+            "node": "Hacker News",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "221d4a28-b735-4086-a0de-7b2319c4d2c8",
+  "meta": {
+    "instanceId": "e28f1f07198be16f89a57398e9a28c4b97e71be0959b2f3f5a43188214d168f3"
+  },
+  "id": "1iSaPsUF2PHdVOUY",
+  "tags": []
+}
