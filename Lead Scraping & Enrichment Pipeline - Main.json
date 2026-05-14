@@ -1,0 +1,548 @@
+{
+  "name": "Lead Scraping & Enrichment Pipeline - Main",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "615f33e6-8e0a-47f7-8506-c567864e46fb",
+      "name": "Daily 6AM Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1600,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.leadsniper.io/v1/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "city",
+              "value": "={{ $json.city }}"
+            },
+            {
+              "name": "state",
+              "value": "={{ $json.state }}"
+            },
+            {
+              "name": "category",
+              "value": "={{ $json.category }}"
+            },
+            {
+              "name": "limit",
+              "value": "200"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "976345e7-fa0b-4fbc-ba5e-aa503de0443a",
+      "name": "Lead Sniper - Google Maps Scrape",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1168,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_MASTER_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Master",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "070ac00a-35d0-4ea2-83d5-8467ace8aa94",
+      "name": "Read Master Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -1168,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build hash map from master sheet for deduplication\nconst masterData = $('Read Master Sheet').all();\nconst hashMap = new Set();\n\nfor (const row of masterData) {\n  const website = (row.json.website || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/$/, '');\n  const phone = (row.json.phone || '').replace(/\\D/g, '');\n  const nameCity = `${(row.json.business_name || '').toLowerCase()}_${(row.json.city || '').toLowerCase()}`;\n  \n  if (website) hashMap.add(`w:${website}`);\n  if (phone) hashMap.add(`p:${phone}`);\n  if (nameCity) hashMap.add(`nc:${nameCity}`);\n}\n\n// Filter scraped leads against master\nconst scrapedLeads = $('Lead Sniper - Google Maps Scrape').all();\nconst newLeads = [];\nconst duplicates = [];\n\nfor (const lead of scrapedLeads) {\n  const website = (lead.json.website || '').toLowerCase().replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/$/, '');\n  const phone = (lead.json.phone || '').replace(/\\D/g, '');\n  const nameCity = `${(lead.json.business_name || '').toLowerCase()}_${(lead.json.city || '').toLowerCase()}`;\n  \n  const isDupe = \n    (website && hashMap.has(`w:${website}`)) ||\n    (phone && hashMap.has(`p:${phone}`)) ||\n    hashMap.has(`nc:${nameCity}`);\n  \n  if (isDupe) {\n    duplicates.push(lead);\n  } else {\n    newLeads.push(lead);\n    // Add to hash to prevent intra-batch dupes\n    if (website) hashMap.add(`w:${website}`);\n    if (phone) hashMap.add(`p:${phone}`);\n    hashMap.add(`nc:${nameCity}`);\n  }\n}\n\nreturn newLeads.map(l => ({ json: { ...l.json, _dedup_status: 'new', _total_scraped: scrapedLeads.length, _duplicates_removed: duplicates.length } }));"
+      },
+      "id": "848fd3f6-3caf-4d04-918e-f45d81d42982",
+      "name": "Deduplication Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -896,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/pagespeedonline/v5/runPagespeed?url={{ encodeURIComponent($json.website) }}&category=performance&category=accessibility&strategy=mobile",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "9609a8ff-ae44-4dd2-ac27-43ecaa073662",
+      "name": "PageSpeed Insights Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -640,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract PageSpeed metrics\nconst item = $input.first().json;\nconst lighthouse = item.lighthouseResult || {};\nconst categories = lighthouse.categories || {};\n\nconst mobileScore = Math.round((categories.performance?.score || 0) * 100);\nconst accessibilityScore = Math.round((categories.accessibility?.score || 0) * 100);\nconst hasHTTPS = (item.lighthouseResult?.finalUrl || '').startsWith('https');\nconst loadTime = lighthouse.audits?.['speed-index']?.numericValue || 0;\n\nreturn [{\n  json: {\n    ...$input.first().json,\n    psi_mobile_score: mobileScore,\n    psi_accessibility: accessibilityScore,\n    psi_has_https: hasHTTPS,\n    psi_load_time_ms: Math.round(loadTime),\n    psi_needs_work: mobileScore < 50 || !hasHTTPS || loadTime > 5000\n  }\n}];"
+      },
+      "id": "93a7d338-d1d7-41b5-a98f-504c2ac3e5d1",
+      "name": "Parse PSI Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -448,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 10,
+        "options": {}
+      },
+      "id": "1587f194-442a-491f-8b94-70a8be9be818",
+      "name": "Batch Control (Rate Limit)",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.apollo.io/v1/mixed_people/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"q_organization_domains\": \"{{ $json.website.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/.*$/, '') }}\",\n  \"person_titles\": [\"owner\", \"founder\", \"ceo\", \"managing director\", \"operations manager\"],\n  \"page\": 1,\n  \"per_page\": 3\n}",
+        "options": {
+          "timeout": 20000
+        }
+      },
+      "id": "ad41fcd7-fd0a-43b2-a84a-6cb52324aacc",
+      "name": "Apollo.io - Find Decision Maker",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "check-email",
+              "leftValue": "={{ $json.apollo_email }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4d4e84cf-c98c-4635-8f33-a9f48114ebc6",
+      "name": "Email Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        224,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hunter.io/v2/domain-search?domain={{ $json.website.replace(/^https?:\\/\\//, '').replace(/^www\\./, '').replace(/\\/.*$/, '') }}&api_key=YOUR_HUNTER_KEY&limit=5",
+        "options": {
+          "timeout": 15000
+        }
+      },
+      "id": "a943c1d2-b3af-477f-b8b1-4f1081b9d4f1",
+      "name": "Hunter.io - Email Fallback",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        448,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lead Scoring Engine\nconst item = $input.first().json;\nlet score = 0;\n\n// Website quality signals\nif (item.psi_mobile_score < 50) score += 3;\nif (!item.psi_has_https) score += 2;\nif (item.psi_load_time_ms > 5000) score += 2;\nif (!item.website || item.website === '') score += 4;\n\n// Business profile signals\nconst reviews = parseInt(item.reviews || item.review_count || 0);\nif (reviews < 20) score += 2;\nif (reviews < 5) score += 1; // extra point for very few reviews\n\n// Contact completeness signals\nif (item.enriched_email && item.enriched_email !== '') score += 2;\nif (item.enriched_phone && item.enriched_phone !== '') score += 1;\n\n// Normalize to 1-10\nscore = Math.min(Math.max(score, 1), 10);\n\n// Priority bucket\nlet priority = 'Low';\nif (score >= 8) priority = 'Hot';\nelse if (score >= 5) priority = 'Medium';\n\nreturn [{\n  json: {\n    business_name: item.business_name || '',\n    website: item.website || '',\n    phone: item.phone || '',\n    address: item.address || '',\n    rating: item.rating || '',\n    reviews: reviews,\n    google_maps_url: item.google_maps_url || '',\n    contact_name: item.enriched_name || '',\n    contact_title: item.enriched_title || '',\n    contact_email: item.enriched_email || '',\n    contact_phone: item.enriched_phone || '',\n    linkedin_url: item.enriched_linkedin || '',\n    psi_mobile_score: item.psi_mobile_score || 0,\n    psi_has_https: item.psi_has_https || false,\n    lead_score: score,\n    priority: priority,\n    region: item.city + ', ' + item.state,\n    category: item.category || '',\n    scraped_date: new Date().toISOString().split('T')[0]\n  }\n}];"
+      },
+      "id": "0d99c930-d2bd-4b90-8716-0b01684a0786",
+      "name": "Lead Scoring Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        688,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_OUTPUT_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Daily Leads",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData"
+        },
+        "options": {}
+      },
+      "id": "e06ded7e-14c5-4398-8ef2-5ee32c56132d",
+      "name": "Export to Google Sheets",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        928,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate stats for daily summary\nconst items = $input.all();\nconst totalExported = items.length;\nconst hotLeads = items.filter(i => i.json.priority === 'Hot').length;\nconst mediumLeads = items.filter(i => i.json.priority === 'Medium').length;\nconst lowLeads = items.filter(i => i.json.priority === 'Low').length;\nconst withEmail = items.filter(i => i.json.contact_email && i.json.contact_email !== '').length;\nconst region = items[0]?.json.region || 'Unknown';\nconst category = items[0]?.json.category || 'Unknown';\nconst totalScraped = items[0]?.json._total_scraped || totalExported;\nconst dupsRemoved = items[0]?.json._duplicates_removed || 0;\n\nconst summary = `*Daily Lead Pipeline Complete* \\n\\n` +\n  `*Region:* ${region}\\n` +\n  `*Category:* ${category}\\n\\n` +\n  `*Businesses scraped:* ${totalScraped}\\n` +\n  `*Duplicates removed:* ${dupsRemoved}\\n` +\n  `*Enriched leads exported:* ${totalExported}\\n` +\n  `*Hot leads:* ${hotLeads}\\n` +\n  `*Medium leads:* ${mediumLeads}\\n` +\n  `*Low leads:* ${lowLeads}\\n` +\n  `*With verified email:* ${withEmail}\\n\\n` +\n  `Google Sheet: [LINK]`;\n\nreturn [{ json: { summary, totalExported, hotLeads, region, category } }];"
+      },
+      "id": "5949825b-d246-48c7-8de7-d14bf552c347",
+      "name": "Aggregate Daily Stats",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1152,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "text": "={{ $json.summary }}",
+        "otherOptions": {}
+      },
+      "id": "bbe51e6b-a3bd-4816-92a7-b9e02a9640ef",
+      "name": "Slack Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1360,
+        0
+      ],
+      "webhookId": "ac875470-c8a8-4d9f-9be4-db7c868946b7"
+    },
+    {
+      "parameters": {
+        "sendTo": "team@yourcompany.com",
+        "subject": "=Daily Lead Report - {{ $json.region }} - {{ $json.category }}",
+        "emailType": "text",
+        "message": "={{ $json.summary }}",
+        "options": {}
+      },
+      "id": "b646aff5-0bfd-48ad-a95e-2cb29806e98d",
+      "name": "Email Summary",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        1360,
+        224
+      ],
+      "webhookId": "5a7e574c-3e9d-46a9-b4fd-4be529785c33"
+    },
+    {
+      "parameters": {
+        "amount": 2
+      },
+      "id": "dca2aa90-4fba-4006-80bf-cf9835d791fc",
+      "name": "Rate Limit Delay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        240
+      ],
+      "webhookId": "36aae512-19ab-4931-a118-be4af1f4e931"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Regional Scheduler - Select today's target\nconst schedule = [\n  { day: 1, city: 'Dallas', state: 'TX', category: 'Roofing' },\n  { day: 2, city: 'Phoenix', state: 'AZ', category: 'HVAC' },\n  { day: 3, city: 'Tampa', state: 'FL', category: 'Plumbing' },\n  { day: 4, city: 'Atlanta', state: 'GA', category: 'Electrical' },\n  { day: 5, city: 'Denver', state: 'CO', category: 'Landscaping' },\n  { day: 6, city: 'Chicago', state: 'IL', category: 'Roofing' },\n  { day: 0, city: 'Houston', state: 'TX', category: 'HVAC' }\n];\n\nconst today = new Date().getDay();\nconst target = schedule.find(s => s.day === today) || schedule[0];\n\nreturn [{ json: target }];"
+      },
+      "id": "48c698b0-6b01-422c-ad33-e802064afc05",
+      "name": "Regional Scheduler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1376,
+        112
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily 6AM Trigger": {
+      "main": [
+        [
+          {
+            "node": "Regional Scheduler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Regional Scheduler": {
+      "main": [
+        [
+          {
+            "node": "Lead Sniper - Google Maps Scrape",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Read Master Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Sniper - Google Maps Scrape": {
+      "main": [
+        [
+          {
+            "node": "Deduplication Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Master Sheet": {
+      "main": [
+        [
+          {
+            "node": "Deduplication Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplication Engine": {
+      "main": [
+        [
+          {
+            "node": "PageSpeed Insights Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "PageSpeed Insights Check": {
+      "main": [
+        [
+          {
+            "node": "Parse PSI Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse PSI Results": {
+      "main": [
+        [
+          {
+            "node": "Batch Control (Rate Limit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Batch Control (Rate Limit)": {
+      "main": [
+        [
+          {
+            "node": "Apollo.io - Find Decision Maker",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Rate Limit Delay",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apollo.io - Find Decision Maker": {
+      "main": [
+        [
+          {
+            "node": "Email Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Found?": {
+      "main": [
+        [
+          {
+            "node": "Hunter.io - Email Fallback",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lead Scoring Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Hunter.io - Email Fallback": {
+      "main": [
+        [
+          {
+            "node": "Lead Scoring Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Rate Limit Delay": {
+      "main": [
+        [
+          {
+            "node": "Batch Control (Rate Limit)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lead Scoring Engine": {
+      "main": [
+        [
+          {
+            "node": "Export to Google Sheets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Export to Google Sheets": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Daily Stats",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Daily Stats": {
+      "main": [
+        [
+          {
+            "node": "Slack Notification",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Email Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "904a6c40-0e6d-41c4-957e-926ec4fae3d2",
+  "meta": {
+    "instanceId": "e28f1f07198be16f89a57398e9a28c4b97e71be0959b2f3f5a43188214d168f3"
+  },
+  "id": "QObfOXCi2nzHv3pY",
+  "tags": [
+    {
+      "updatedAt": "2026-05-12T08:35:22.272Z",
+      "createdAt": "2026-05-12T08:35:22.272Z",
+      "id": "78vtCBLa8B42fzCF",
+      "name": "lead-generation"
+    },
+    {
+      "updatedAt": "2026-05-12T08:35:22.283Z",
+      "createdAt": "2026-05-12T08:35:22.283Z",
+      "id": "AyQZhnyQjTtgP9RV",
+      "name": "production"
+    },
+    {
+      "updatedAt": "2026-05-12T08:35:22.291Z",
+      "createdAt": "2026-05-12T08:35:22.291Z",
+      "id": "lFDCWAO2XlmlFX1c",
+      "name": "automation"
+    }
+  ]
+}
